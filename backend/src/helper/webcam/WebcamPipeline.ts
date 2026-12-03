@@ -11,10 +11,13 @@ export type PipelineOptions = {
     // PulseAudio source, "" = no audio
     audioSource: string;
     encoder: VideoEncoder;
-    // SRT publish URL (MPEG-TS), used for H.264/H.265.
+    // Cloud SRT publish URL (MPEG-TS), used for H.264/H.265. "" = no cloud output.
     publishUrl: string;
-    // RTSP publish URL, used for AV1 (MediaMTX cannot take AV1 in MPEG-TS).
+    // Cloud RTSP publish URL, used for AV1 (MediaMTX cannot take AV1 in
+    // MPEG-TS). "" = no cloud output.
     publishRtspUrl: string;
+    // RTSP publish URL of the local MediaMTX. "" = no local output.
+    localRtspUrl: string;
 };
 
 export function buildCameraInput(devicePath: string, inputFormat: string, size: string, fps: number) {
@@ -36,16 +39,45 @@ function audioArgs(source: string) {
     };
 }
 
-function outputArgs(options: PipelineOptions) {
-    if (options.encoder.codec === "av1") {
-        // ffmpeg's AV1 RTP packetizer is still flagged experimental.
-        return ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", options.publishRtspUrl];
-    }
-    // MPEG-TS over SRT; headers are repeated so late readers can start.
-    return ["-f", "mpegts", "-mpegts_flags", "+resend_headers", options.publishUrl];
+/** Escapes a URL for the tee muxer's slave list (split on "|", backslash escapes). */
+function teeEscape(url: string) {
+    return url.replace(/[\\'|]/g, (char) => `\\${char}`);
 }
 
-/** One ffmpeg process: camera -> encoder -> SRT. */
+/** The outputs of one pipeline: the cloud relay and/or the local MediaMTX. */
+export function buildOutputs(options: Pick<PipelineOptions, "encoder" | "publishUrl" | "publishRtspUrl" | "localRtspUrl">) {
+    const av1 = options.encoder.codec === "av1";
+    // ffmpeg's AV1 RTP packetizer is still flagged experimental.
+    const rtsp = `f=rtsp:rtsp_transport=tcp${av1 ? ":strict=experimental" : ""}`;
+    const slaves: string[] = [];
+
+    const cloudUrl = av1 ? options.publishRtspUrl : options.publishUrl;
+    if (cloudUrl) {
+        // MPEG-TS over SRT; headers are repeated so late readers can start.
+        // A failing cloud output ends the process (restart = reconnect).
+        slaves.push(`[${av1 ? rtsp : "f=mpegts:mpegts_flags=+resend_headers"}]${teeEscape(cloudUrl)}`);
+    }
+
+    if (options.localRtspUrl) {
+        // Local MediaMTX not running/installed must not take the cloud stream down.
+        slaves.push(`[${rtsp}:onfail=ignore]${teeEscape(options.localRtspUrl)}`);
+    }
+
+    return slaves;
+}
+
+function outputArgs(options: PipelineOptions) {
+    const slaves = buildOutputs(options);
+    if (slaves.length === 0) throw new Error("webcam pipeline has no output");
+
+    // One encode, fanned out by the tee muxer.
+    return [
+        ...(options.encoder.codec === "av1" ? ["-strict", "experimental"] : []),
+        "-f", "tee", slaves.join("|"),
+    ];
+}
+
+/** One ffmpeg process: camera -> encoder -> cloud SRT/RTSP + local RTSP. */
 export function buildDirectCommand(options: PipelineOptions) {
     const encoder = buildEncoderArgs(options.encoder, options);
     const audio = audioArgs(options.audioSource);
@@ -66,7 +98,7 @@ export function buildDirectCommand(options: PipelineOptions) {
 
 /**
  * Two ffmpeg processes for the blur worker: camera -> raw BGR frames, and
- * raw BGR frames (stdin) -> encoder -> SRT.
+ * raw BGR frames (stdin) -> encoder -> outputs.
  */
 export function buildBlurCommands(options: PipelineOptions) {
     const encoder = buildEncoderArgs(options.encoder, options);

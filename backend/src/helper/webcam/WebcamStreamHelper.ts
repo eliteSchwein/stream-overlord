@@ -129,6 +129,14 @@ const HOTPLUG_DEBOUNCE_MS = 700;
 // layout guess, OpenCV DNN backend notice).
 const IGNORED_OUTPUT = /deprecated pixel format used|Guessed Channel Layout|setPreferableTarget/;
 
+// Local MediaMTX (scripts/install_mediamtx.sh), same settings as the virtual
+// audio cables. Every camera is published there in addition to the cloud.
+const MEDIAMTX_RTSP_BASE = (process.env.STREAMBOT_MEDIAMTX_RTSP_URL || "rtsp://127.0.0.1:8554").replace(/\/+$/, "");
+const MEDIAMTX_WEBRTC_PORT = Math.max(1, Number(process.env.STREAMBOT_MEDIAMTX_WEBRTC_PORT || 8889));
+const MEDIAMTX_PATH_PREFIX = String(process.env.STREAMBOT_MEDIAMTX_PATH_PREFIX || "streambot")
+    .trim()
+    .replace(/^\/+|\/+$/g, "") || "streambot";
+
 class CameraStream {
     credentials: Credentials | null = null;
     requested = false;
@@ -148,6 +156,10 @@ class CameraStream {
 
     state: WebcamStreamState = "disabled";
     error = "";
+    // Why the cloud output is missing while the local stream runs.
+    cloudError = "";
+    // The running pipeline also publishes to the cloud.
+    cloudOutput = false;
     encoder = "";
     accelerator: EffectiveAccelerator = {face: "cpu", plate: "cpu"};
     // Live info from the blur worker: detectors in use, fps, detection fps.
@@ -404,6 +416,42 @@ function findDevice(devicePath: string) {
     return runtime.devices.find((device) => device.path === devicePath || device.node === devicePath);
 }
 
+function localMediaPath(cameraId: string) {
+    return `${MEDIAMTX_PATH_PREFIX}/webcam-${cameraId.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+}
+
+/** Publish URL on this machine. */
+function localPublishUrl(cameraId: string) {
+    return `${MEDIAMTX_RTSP_BASE}/${localMediaPath(cameraId)}`;
+}
+
+/** First LAN IPv4 address, so the URLs work from other machines. */
+function getLanHost() {
+    for (const addresses of Object.values(os.networkInterfaces())) {
+        const address = addresses?.find((entry) => entry.family === "IPv4" && !entry.internal);
+        if (address) return address.address;
+    }
+    return os.hostname();
+}
+
+/** Viewer URLs of the local MediaMTX (RTSP for OBS/VLC, WebRTC page + WHEP). */
+function getLocalUrls(cameraId: string) {
+    let rtspPort = "8554";
+    try {
+        rtspPort = new URL(MEDIAMTX_RTSP_BASE).port || "554";
+    } catch {
+        // keep the default
+    }
+
+    const host = getLanHost();
+    const mediaPath = localMediaPath(cameraId);
+    return {
+        rtsp: `rtsp://${host}:${rtspPort}/${mediaPath}`,
+        webrtc: `http://${host}:${MEDIAMTX_WEBRTC_PORT}/${mediaPath}/`,
+        whep: `http://${host}:${MEDIAMTX_WEBRTC_PORT}/${mediaPath}/whep`,
+    };
+}
+
 export function getWebcamUpdate() {
     const config = getWebcamIntegration();
 
@@ -413,10 +461,14 @@ export function getWebcamUpdate() {
             const stream = streams.get(camera.id);
             return {
                 ...camera,
-                state: stream?.state ?? (camera.enabled ? "waiting_for_cloud" : "disabled"),
+                state: stream?.state ?? (camera.enabled ? "starting" : "disabled"),
                 error: stream?.error ?? "",
                 viewer_url: stream?.credentials?.viewer_url ?? "",
                 rtsp_url: stream?.credentials?.rtsp_url ?? "",
+                // The running pipeline publishes to the cloud / why it does not.
+                cloud_streaming: Boolean(stream?.pipeline && stream.cloudOutput),
+                cloud_error: stream?.cloudError ?? "",
+                local_urls: getLocalUrls(camera.id),
                 // Label of the encoder the running pipeline uses; `encoder` stays
                 // the saved setting ("auto" or a kind).
                 encoder_in_use: stream?.encoder ?? "",
@@ -464,9 +516,10 @@ async function refreshDevices() {
 // Reconciliation: configured cameras -> cloud sessions and pipelines
 // ---------------------------------------------------------------------------
 
-function cameraSignature(camera: WebcamCameraSettings, accelerator: EffectiveAccelerator) {
+function cameraSignature(camera: WebcamCameraSettings, accelerator: EffectiveAccelerator, credentials: Credentials | null) {
     const {name: _name, ...relevant} = camera;
-    return JSON.stringify({...relevant, accelerator});
+    // New/lost cloud credentials restart the pipeline with/without the cloud output.
+    return JSON.stringify({...relevant, accelerator, cloud: credentials?.publish_url ?? ""});
 }
 
 function sendCloud(payload: any) {
@@ -489,17 +542,19 @@ function requestCredentials(stream: CameraStream, camera: WebcamCameraSettings) 
     if (stream.requested) return;
 
     if (!sendCloud({type: "webcam_stream_start", camera_id: camera.id, name: camera.name})) {
-        setState(stream, "waiting_for_cloud");
         return;
     }
 
     stream.requested = true;
-    setState(stream, "requesting");
+    if (!stream.pipeline) setState(stream, "requesting");
     stream.credentialsTimer = setTimeout(() => {
         stream.credentialsTimer = null;
         if (!stream.credentials && stream.requested) {
             stream.requested = false;
-            setState(stream, "error", "the cloud did not answer the stream request (cloud backend too old?)");
+            // Not re-requested until the cloud reconnects; streams locally meanwhile.
+            stream.cloudError = "the cloud did not answer the stream request (cloud backend too old?)";
+            logWarn(`webcam ${camera.name}: ${stream.cloudError}, streaming locally only`);
+            syncStreams();
         }
     }, CREDENTIALS_TIMEOUT_MS);
 }
@@ -536,14 +591,6 @@ function syncStreams() {
             continue;
         }
 
-        if (!runtime.cloud_open) {
-            // The cloud invalidates publish credentials on disconnect.
-            stopPipeline(stream, "cloud disconnected");
-            clearCredentials(stream, false);
-            setState(stream, "waiting_for_cloud");
-            continue;
-        }
-
         if (!findDevice(camera.device)) {
             // Unplugged: end the cloud session so the viewer link goes offline.
             stopPipeline(stream, "camera disconnected");
@@ -561,12 +608,18 @@ function syncStreams() {
             continue;
         }
 
-        if (!stream.credentials) {
+        if (!runtime.cloud_open) {
+            // The cloud invalidates publish credentials on disconnect; the
+            // local stream keeps running (restarted without the cloud output).
+            clearCredentials(stream, false);
+        } else if (!stream.credentials && !stream.cloudError) {
             requestCredentials(stream, camera);
-            continue;
+            // Wait for the answer so the camera is not restarted right after
+            // starting; a running local stream keeps going meanwhile.
+            if (stream.requested) continue;
         }
 
-        const signature = cameraSignature(camera, accelerator);
+        const signature = cameraSignature(camera, accelerator, stream.credentials);
         if (stream.pipeline && stream.pipelineSignature !== signature) {
             stream.restartAttempt = 0;
             startPipeline(stream, camera, accelerator);
@@ -581,6 +634,8 @@ function syncStreams() {
 /** Cloud websocket opened/closed (called by CloudClient). */
 export function handleWebcamCloudState(open: boolean) {
     runtime.cloud_open = open;
+    // A new cloud session gets a new chance to publish.
+    for (const stream of streams.values()) stream.cloudError = "";
     syncStreams();
 }
 
@@ -597,7 +652,9 @@ export function handleWebcamCloudMessage(message: any) {
     const publishUrl = String(message?.publish_url ?? "");
     if (!publishUrl.startsWith("srt://")) {
         stream.requested = false;
-        setState(stream, "error", "invalid stream credentials from the cloud");
+        stream.cloudError = "invalid stream credentials from the cloud";
+        logWarn(`webcam ${stream.id}: ${stream.cloudError}, streaming locally only`);
+        syncStreams();
         return;
     }
 
@@ -609,6 +666,7 @@ export function handleWebcamCloudMessage(message: any) {
         publish_rtsp_url: String(message?.publish_rtsp_url ?? ""),
     };
     stream.requested = false;
+    stream.cloudError = "";
     stream.restartAttempt = 0;
     // A fresh session: retry even after an earlier error.
     stream.state = "starting";
@@ -682,7 +740,7 @@ function redactUrl(url: string) {
 function startPipeline(stream: CameraStream, camera: WebcamCameraSettings, accelerator: EffectiveAccelerator) {
     stopPipeline(stream, "restart");
     const generation = ++stream.generation;
-    stream.pipelineSignature = cameraSignature(camera, accelerator);
+    stream.pipelineSignature = cameraSignature(camera, accelerator, stream.credentials);
     setState(stream, "starting");
 
     // V4L2 devices can only be opened once: wait until the previous process
@@ -695,8 +753,6 @@ function startPipeline(stream: CameraStream, camera: WebcamCameraSettings, accel
 
 function spawnPipeline(stream: CameraStream, camera: WebcamCameraSettings, accelerator: EffectiveAccelerator) {
     stream.stopping = false;
-
-    if (!stream.credentials) return;
 
     const blur = camera.blur_faces || camera.blur_plates || camera.show_detections;
     const device = findDevice(camera.device);
@@ -714,9 +770,11 @@ function spawnPipeline(stream: CameraStream, camera: WebcamCameraSettings, accel
         return;
     }
 
-    if (encoder.codec === "av1" && !stream.credentials.publish_rtsp_url) {
-        setState(stream, "error", "the cloud backend does not support AV1 publishing yet (update it)");
-        return;
+    const credentials = stream.credentials;
+    // AV1 is published over RTSP, which older cloud backends do not offer.
+    const cloudUrl = (encoder.codec === "av1" ? credentials?.publish_rtsp_url : credentials?.publish_url) ?? "";
+    if (credentials && !cloudUrl) {
+        stream.cloudError = "the cloud backend does not support AV1 publishing yet (update it)";
     }
 
     if (blur && !isBlurInstalled()) {
@@ -736,8 +794,9 @@ function spawnPipeline(stream: CameraStream, camera: WebcamCameraSettings, accel
         bitrateKbps: camera.bitrate_kbps,
         audioSource: camera.audio_source,
         encoder,
-        publishUrl: stream.credentials.publish_url,
-        publishRtspUrl: stream.credentials.publish_rtsp_url,
+        publishUrl: credentials?.publish_url ?? "",
+        publishRtspUrl: credentials?.publish_rtsp_url ?? "",
+        localRtspUrl: localPublishUrl(camera.id),
     };
 
     let child: ChildProcess;
@@ -786,6 +845,7 @@ function spawnPipeline(stream: CameraStream, camera: WebcamCameraSettings, accel
     });
     stream.startedAt = Date.now();
     stream.encoder = encoder.label;
+    stream.cloudOutput = Boolean(cloudUrl);
     stream.accelerator = accelerator;
     stream.worker = {};
 
@@ -793,7 +853,7 @@ function spawnPipeline(stream: CameraStream, camera: WebcamCameraSettings, accel
         `webcam ${camera.name}: ${device.name} ${capture.size}@${capture.fps} -> ${camera.width}x${camera.height}, `
         + `${encoder.label}${blur ? `, privacy blur (faces: ${accelerator.face}, plates: ${accelerator.plate})` : ""}`
         + `${camera.audio_source ? ", audio" : ""}`
-        + ` -> ${redactUrl(encoder.codec === "av1" ? stream.credentials.publish_rtsp_url : stream.credentials.publish_url)}`,
+        + ` -> ${[cloudUrl, options.localRtspUrl].filter(Boolean).map(redactUrl).join(" + ")}`,
     );
 
     let streamingTimer: NodeJS.Timeout | null = blur ? null : setTimeout(() => {
