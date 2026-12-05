@@ -51,6 +51,7 @@ import StreamOnlineEvent from "./events/event_sub/StreamOnlineEvent";
 import UserUpdateEvent from "./events/event_sub/UserUpdateEvent";
 import {updateTwitchData} from "../../helper/TwitchDataHelper";
 import {clearCommunitySubGiftState} from "../../helper/CommunitySubGiftHelper";
+import {setTwitchAuthProfile} from "../../helper/IntegrationsHelper";
 
 type TwitchMessageColor = "blue" | "green" | "orange" | "purple" | "primary";
 
@@ -207,6 +208,12 @@ export default class TwitchClient {
                 `twitch ${type} auth API connection successful as ` +
                 `${user.displayName ?? user.name ?? userId} (id=${userId})`
             );
+            setTwitchAuthProfile(type, {
+                user_id: userId,
+                login: user.name ?? "",
+                display_name: user.displayName ?? user.name ?? "",
+                profile_image_url: user.profilePictureUrl ?? "",
+            });
         } catch (error) {
             logWarn(`twitch ${type} auth API validation failed`);
             logWarn(JSON.stringify(error, Object.getOwnPropertyNames(error)));

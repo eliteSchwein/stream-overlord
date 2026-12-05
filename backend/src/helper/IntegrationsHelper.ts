@@ -12,12 +12,25 @@ const DEFAULT_NEOPIXEL_INTEGRATION: NeopixelIntegration = {
     heartbeat_index: 1,
 };
 
+export type TwitchAuthType = "control" | "message";
+
+export type TwitchAuthProfile = {
+    user_id: string;
+    login: string;
+    display_name: string;
+    profile_image_url: string;
+};
+
 const runtimeState: {
     obsConnected: Record<string, boolean>;
     yoloboxConnected: boolean;
+    // Kept in memory only: Auth.ts rewrites the stored token object on every
+    // refresh, so extra fields there would be dropped.
+    twitchProfiles: Partial<Record<TwitchAuthType, TwitchAuthProfile>>;
 } = {
     obsConnected: {},
     yoloboxConnected: false,
+    twitchProfiles: {},
 };
 
 let integrationsCache: Integrations | null = null;
@@ -161,6 +174,8 @@ export type SafeIntegrations = {
         hasClientSecret: boolean;
         control: boolean;
         message: boolean;
+        control_user: TwitchAuthProfile | null;
+        message_user: TwitchAuthProfile | null;
     };
     wled: Record<string, WledIntegration>;
     obs: Record<string, SafeObsIntegration>;
@@ -302,6 +317,8 @@ export function getIntegrationsSafe(): SafeIntegrations {
             hasClientSecret: Boolean(integrations.twitch?.client_secret ?? integrations.twitch?.clientSecret),
             control: Boolean(integrations.twitch?.control?.accessToken),
             message: Boolean(integrations.twitch?.message?.accessToken),
+            control_user: getTwitchAuthProfile(integrations.twitch?.control, "control"),
+            message_user: getTwitchAuthProfile(integrations.twitch?.message, "message"),
         },
         wled: integrations.wled ?? {},
         obs: safeObs,
@@ -434,6 +451,50 @@ export function setTwitchClientIntegration(data: {client_id?: string; clientId?:
     emitIntegrationsUpdate();
 }
 
+function getTwitchAuthProfile(token: any, type: TwitchAuthType): TwitchAuthProfile | null {
+    if (!token?.accessToken) return null;
+
+    const userId = String(token.userId ?? token.user_id ?? "");
+    const login = String(token.login ?? "");
+    const profile = runtimeState.twitchProfiles[type];
+
+    // Ignore a cached profile that belongs to a previously authed account.
+    if (profile && (!userId || profile.user_id === userId)) {
+        return profile;
+    }
+
+    if (!userId && !login) return null;
+
+    // Not loaded from the API yet (e.g. Twitch offline) - show what the token knows.
+    return {
+        user_id: userId,
+        login,
+        display_name: login,
+        profile_image_url: "",
+    };
+}
+
+export function setTwitchAuthProfile(type: TwitchAuthType, profile: TwitchAuthProfile | undefined) {
+    const current = runtimeState.twitchProfiles[type];
+
+    if (
+        current?.user_id === profile?.user_id &&
+        current?.login === profile?.login &&
+        current?.display_name === profile?.display_name &&
+        current?.profile_image_url === profile?.profile_image_url
+    ) {
+        return;
+    }
+
+    if (profile) {
+        runtimeState.twitchProfiles[type] = profile;
+    } else {
+        delete runtimeState.twitchProfiles[type];
+    }
+
+    emitIntegrationsUpdate();
+}
+
 export function clearTwitchAuth(type?: "control" | "message") {
     const integrations = readIntegrations();
 
@@ -441,10 +502,12 @@ export function clearTwitchAuth(type?: "control" | "message") {
 
     if (!type || type === "control") {
         delete integrations.twitch.control;
+        delete runtimeState.twitchProfiles.control;
     }
 
     if (!type || type === "message") {
         delete integrations.twitch.message;
+        delete runtimeState.twitchProfiles.message;
     }
 
     writeIntegrations(integrations);
