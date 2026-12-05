@@ -2,6 +2,13 @@ import type {PoolClient} from "pg";
 import {isDatabaseReady, onDatabaseReady, query, queryOne, withTransaction} from "./DatabaseHelper";
 import {upsertUser, type UserIdentity} from "./UserDatabaseHelper";
 import {notifyUsersChanged} from "./UserNotifyHelper";
+import {
+    emitCurrencyChanged,
+    emitCurrencyReward,
+    emitCurrencySpent,
+    emitCurrencyTransfer,
+    emitUserNew,
+} from "./DatabaseEventHelper";
 import {logRegular, logWarn} from "../LogHelper";
 import {getCachedTwitchStream} from "../TwitchDataHelper";
 import {getTwitchUserListPayload} from "../TwitchUserListHelper";
@@ -37,6 +44,7 @@ export type Currency = {
 export type BalanceResult = {
     success: boolean;
     balance: number;
+    previous_balance?: number;
     reason?: "insufficient_funds" | "transfer_disabled" | "invalid_amount" | "same_user" | "unknown_currency";
 };
 
@@ -302,17 +310,21 @@ export async function adjustBalance(
     `, [user.id, currency.id, currency.starting_balance, amount]);
 
     const balance = Number(rows[0].balance);
-    await logTransaction(client, user.id, currency, balance - Number(rows[0].previous), balance, reason);
+    const previousBalance = Number(rows[0].previous);
+    await logTransaction(client, user.id, currency, balance - previousBalance, balance, reason);
     notifyUsersChanged(user.id);
 
-    return {success: true, balance};
+    // Inside a transaction (client) the caller fires the events after commit.
+    if (!client) void emitCurrencyChanged(user, currency, previousBalance, balance, reason);
+
+    return {success: true, balance, previous_balance: previousBalance};
 }
 
 export async function setBalance(user: UserIdentity, currency: Currency, value: number, reason: string): Promise<BalanceResult> {
     const amount = Math.max(0, Math.trunc(Number(value)));
     if (!Number.isFinite(amount)) return {success: false, balance: 0, reason: "invalid_amount"};
 
-    return withTransaction(async client => {
+    const result = await withTransaction(async client => {
         await upsertUser(user, client);
         await ensureBalance(client, user.id, currency);
 
@@ -327,8 +339,11 @@ export async function setBalance(user: UserIdentity, currency: Currency, value: 
 
         await logTransaction(client, user.id, currency, amount - Number(previous.rows[0].balance), amount, reason);
         notifyUsersChanged(user.id);
-        return {success: true, balance: amount};
+        return {success: true, balance: amount, previous_balance: Number(previous.rows[0].balance)};
     });
+
+    void emitCurrencyChanged(user, currency, result.previous_balance ?? amount, amount, reason);
+    return result;
 }
 
 /** Removes `amount` only when the user can afford it. */
@@ -363,7 +378,12 @@ export async function spendBalance(
     await logTransaction(client, user.id, currency, -value, balance, reason);
     notifyUsersChanged(user.id);
 
-    return {success: true, balance};
+    if (!client) {
+        void emitCurrencySpent(user, currency, value, balance, reason);
+        void emitCurrencyChanged(user, currency, balance + value, balance, reason);
+    }
+
+    return {success: true, balance, previous_balance: balance + value};
 }
 
 export async function transferBalance(
@@ -382,13 +402,22 @@ export async function transferBalance(
     const value = Math.trunc(Number(amount));
     if (!Number.isFinite(value) || value <= 0) return {success: false, balance: 0, reason: "invalid_amount"};
 
-    return withTransaction(async client => {
+    const result: BalanceResult & { target_balance?: number; target_previous?: number } = await withTransaction(async client => {
         const spent = await spendBalance(from, currency, value, `transfer to ${to.login || to.id}`, client);
         if (!spent.success) return spent;
 
         const received = await adjustBalance(to, currency, value, `transfer from ${from.login || from.id}`, client);
-        return {...spent, target_balance: received.balance};
+        return {...spent, target_balance: received.balance, target_previous: received.previous_balance};
     });
+
+    if (result.success && result.target_balance !== undefined) {
+        void emitCurrencyTransfer(from, to, currency, value, result.balance, result.target_balance);
+        void emitCurrencyChanged(from, currency, result.balance + value, result.balance, `transfer to ${to.login || to.id}`);
+        void emitCurrencyChanged(to, currency, result.target_previous ?? result.target_balance - value, result.target_balance, `transfer from ${from.login || from.id}`);
+    }
+
+    const {target_previous, ...publicResult} = result;
+    return publicResult;
 }
 
 export async function getTopBalances(currency: Currency, limit = 10) {
@@ -453,12 +482,25 @@ function getRewardAmount(currency: Currency, event: RewardEvent) {
 export async function awardEventRewards(user: Partial<UserIdentity>, event: RewardEvent) {
     if (!isDatabaseReady() || !user.id) return;
 
-    for (const currency of getEnabledCurrencies()) {
-        const amount = getRewardAmount(currency, event);
-        if (amount <= 0) continue;
+    const rewarded = getEnabledCurrencies()
+        .map(currency => ({currency, amount: getRewardAmount(currency, event)}))
+        .filter(entry => entry.amount > 0);
 
+    if (!rewarded.length) return;
+
+    try {
+        // Store the user first so event_user_new reports where they came from.
+        await upsertUser(user as UserIdentity, undefined, "twitch_event");
+    } catch (error) {
+        logWarn(`failed to store user ${user.login || user.id} for ${event.type} reward`);
+        logWarn(JSON.stringify(error, Object.getOwnPropertyNames(error)));
+        return;
+    }
+
+    for (const {currency, amount} of rewarded) {
         try {
-            await adjustBalance(user as UserIdentity, currency, amount, `${event.type} reward`);
+            const result = await adjustBalance(user as UserIdentity, currency, amount, `${event.type} reward`);
+            void emitCurrencyReward(user as UserIdentity, currency, event.type, amount, result.balance);
             logRegular(`${currency.key}: +${amount} for ${user.login || user.id} (${event.type})`);
         } catch (error) {
             logWarn(`failed to award ${currency.key} for ${event.type}`);
@@ -515,12 +557,13 @@ export async function awardWatchTime(now = Date.now()) {
     if (!viewers.length) return;
 
     try {
-        await withTransaction(async client => {
-            await client.query(`
+        const newUserIds = await withTransaction(async client => {
+            const upserted = await client.query<{ id: string; inserted: boolean }>(`
                 INSERT INTO users (id, login, display_name)
                 SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
                 ON CONFLICT (id) DO UPDATE
                     SET login = EXCLUDED.login, display_name = EXCLUDED.display_name, updated_at = now()
+                RETURNING id, (xmax = 0) AS inserted
             `, [viewers.map(v => v.id), viewers.map(v => v.login), viewers.map(v => v.display_name || v.login)]);
 
             for (const currency of due) {
@@ -530,7 +573,14 @@ export async function awardWatchTime(now = Date.now()) {
                     ON CONFLICT (user_id, currency_id) DO UPDATE SET balance = balances.balance + $4::bigint
                 `, [viewers.map(v => v.id), currency.id, currency.starting_balance, currency.per_watch_interval]);
             }
+
+            return upserted.rows.filter(row => row.inserted).map(row => row.id);
         });
+
+        for (const id of newUserIds) {
+            const viewer = viewers.find(entry => entry.id === id);
+            if (viewer) void emitUserNew({id, login: viewer.login, display_name: viewer.display_name}, "watch_time");
+        }
 
         notifyUsersChanged(...viewers.map(viewer => viewer.id));
         logRegular(`watch time rewards: ${due.map(c => `${c.key} +${c.per_watch_interval}`).join(", ")} for ${viewers.length} viewer(s)`);
@@ -617,6 +667,14 @@ export async function chargeCommandCosts(user: UserIdentity, costs: CommandCost[
 
             return result;
         });
+
+        // Events only after the commit - a rolled back payment never happened.
+        for (const cost of charged) {
+            const currency = findCurrency(cost.currency);
+            if (!currency) continue;
+            void emitCurrencySpent(user, currency, cost.amount, cost.balance, reason);
+            void emitCurrencyChanged(user, currency, cost.balance + cost.amount, cost.balance, reason);
+        }
 
         return {success: true, costs: charged};
     } catch (error) {

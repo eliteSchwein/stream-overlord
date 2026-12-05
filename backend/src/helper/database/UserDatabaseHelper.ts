@@ -2,6 +2,7 @@ import type {PoolClient} from "pg";
 import {isDatabaseReady, query, queryOne, withTransaction} from "./DatabaseHelper";
 import {awardMessageRewards} from "./CurrencyHelper";
 import {notifyUserDeleted, notifyUsersChanged} from "./UserNotifyHelper";
+import {emitUserFirstMessage, emitUserNew} from "./DatabaseEventHelper";
 import {logRegular, logWarn} from "../LogHelper";
 import {getCachedTwitchStream} from "../TwitchDataHelper";
 import {triggerConfiguredEvent} from "../EventHelper";
@@ -22,7 +23,11 @@ export type UserAsset = {
 
 type Queryable = Pick<PoolClient, "query">;
 
-export async function upsertUser(user: UserIdentity, client?: Queryable) {
+/**
+ * Stores/updates a user. Returns true when the user is new; then
+ * event_user_new fires with `source` (chat, watch_time, twitch_event, lookup, admin, other).
+ */
+export async function upsertUser(user: UserIdentity, client?: Queryable, source = "other"): Promise<boolean> {
     const id = String(user.id ?? "").trim();
     if (!id) throw new Error("user id is required");
 
@@ -40,15 +45,18 @@ export async function upsertUser(user: UserIdentity, client?: Queryable) {
                 WHEN users.login IS DISTINCT FROM COALESCE(NULLIF(EXCLUDED.login, ''), users.login)
                   OR users.display_name IS DISTINCT FROM COALESCE(NULLIF(EXCLUDED.display_name, ''), users.display_name)
                 THEN now() ELSE users.updated_at END
+        RETURNING (xmax = 0) AS inserted
     `;
 
-    if (client) {
-        await client.query(sql, [id, login, displayName]);
-    } else {
-        await query(sql, [id, login, displayName]);
-    }
+    const rows = client
+        ? (await client.query(sql, [id, login, displayName])).rows
+        : await query(sql, [id, login, displayName]);
+    const inserted = rows[0]?.inserted === true;
 
     notifyUsersChanged(id);
+    if (inserted) void emitUserNew({id, login, display_name: displayName}, source);
+
+    return inserted;
 }
 
 /**
@@ -76,7 +84,7 @@ export async function resolveUser(identifier: string | undefined | null): Promis
         if (!user) return undefined;
 
         const identity = {id: user.id, login: user.name, display_name: user.displayName};
-        await upsertUser(identity);
+        await upsertUser(identity, undefined, "lookup");
         return identity;
     } catch (error) {
         logWarn(`twitch user lookup failed for ${value}`);
@@ -130,9 +138,9 @@ export async function trackChatMessage(event: any) {
     };
 
     try {
-        await upsertUser(user);
-        await query(
-            "UPDATE users SET message_count = message_count + 1, last_seen_at = now() WHERE id = $1",
+        const isNewUser = await upsertUser(user, undefined, "chat");
+        const counted = await queryOne<{ message_count: number }>(
+            "UPDATE users SET message_count = message_count + 1, last_seen_at = now() WHERE id = $1 RETURNING message_count",
             [userId],
         );
 
@@ -150,6 +158,14 @@ export async function trackChatMessage(event: any) {
         );
 
         if (!firstMessage) return;
+
+        // Fires for everybody; the personal greeting assets below are separate.
+        void emitUserFirstMessage(user, {
+            messageId: String(event.messageId ?? ""),
+            messageText: String(event.messageText ?? ""),
+            messageCount: Number(counted?.message_count ?? 1),
+            isNewUser,
+        });
 
         await playUserAssets(user, {
             userId,

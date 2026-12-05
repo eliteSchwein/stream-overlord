@@ -11,6 +11,7 @@ import {
     transferBalance,
 } from "../database/CurrencyHelper";
 import {resolveUser} from "../database/UserDatabaseHelper";
+import {runWithoutCurrencyEvents} from "../database/DatabaseEventHelper";
 
 /**
  * channel: currency
@@ -34,6 +35,16 @@ export default class CurrencyMacroTask extends BaseMacroTask {
     channel = "currency";
 
     async handle(method: string, data: any = {}, variables: any = {}) {
+        // A macro started by a currency event must not start currency events
+        // again, otherwise "on change -> add currency" would loop forever.
+        if (variables?.currencyEvent === true || variables?.event?.currencyEvent === true) {
+            return runWithoutCurrencyEvents(() => this.executeMethod(method, data, variables));
+        }
+
+        return this.executeMethod(method, data, variables);
+    }
+
+    private async executeMethod(method: string, data: any = {}, variables: any = {}) {
         const resultKey = String(data.result_variable ?? data.resultVariable ?? "currency_result").trim() || "currency_result";
         const setResult = (result: Record<string, any>) => {
             variables[resultKey] = result;

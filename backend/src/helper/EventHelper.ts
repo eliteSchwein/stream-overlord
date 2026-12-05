@@ -62,6 +62,31 @@ function simulationField(
     };
 }
 
+// Labels come from events.simulation.fields.<name> (shared with the Twitch events).
+function field(
+    name: string,
+    type: EventSimulationFieldType = "text",
+    defaultValue?: string | number | boolean,
+): EventSimulationField {
+    return {
+        name,
+        type,
+        localeKey: `events.simulation.fields.${name}`,
+        ...(defaultValue !== undefined ? {default: defaultValue} : {}),
+    };
+}
+
+const userFields = (prefix = "user", id = "987654321", login = "testviewer", displayName = "TestViewer") => [
+    field(`${prefix}Id`, "text", id),
+    field(`${prefix}Name`, "text", login),
+    field(`${prefix}DisplayName`, "text", displayName),
+];
+
+const currencyFields = () => [
+    field("currency", "text", "coins"),
+    field("currencyName", "text", "Coins"),
+];
+
 const obsConnectionFields = () => [
     simulationField("connectionName", "text", "default"),
 ];
@@ -263,6 +288,63 @@ const eventEntries: EventIndex = {
         createEventEntry("event_obs_scene_collection_changed", [
             ...obsConnectionFields(),
             simulationField("sceneCollectionName", "text", "Untitled"),
+        ]),
+    ],
+    user: [
+        createEventEntry("event_user_new", [
+            ...userFields(),
+            {...field("source", "select", "chat"), options: [
+                {title: "chat", value: "chat"},
+                {title: "watch_time", value: "watch_time"},
+                {title: "twitch_event", value: "twitch_event"},
+                {title: "lookup", value: "lookup"},
+                {title: "admin", value: "admin"},
+            ]},
+        ]),
+        createEventEntry("event_user_first_message", [
+            ...userFields(),
+            field("messageText", "textarea", "Hello Stream!"),
+            field("messageCount", "number", 1),
+            field("isNewUser", "boolean", false),
+        ]),
+    ],
+    currency: [
+        createEventEntry("event_currency_changed", [
+            ...userFields(),
+            ...currencyFields(),
+            field("amount", "number", 10),
+            field("balance", "number", 110),
+            field("previousBalance", "number", 100),
+            field("reason", "text", "admin panel"),
+        ]),
+        createEventEntry("event_currency_spent", [
+            ...userFields(),
+            ...currencyFields(),
+            field("amount", "number", 50),
+            field("balance", "number", 50),
+            field("previousBalance", "number", 100),
+            field("reason", "text", "command !hug"),
+        ]),
+        createEventEntry("event_currency_transfer", [
+            ...userFields("from"),
+            ...userFields("to", "123456789", "otherviewer", "OtherViewer"),
+            ...currencyFields(),
+            field("amount", "number", 25),
+            field("fromBalance", "number", 75),
+            field("toBalance", "number", 125),
+        ]),
+        createEventEntry("event_currency_reward", [
+            ...userFields(),
+            ...currencyFields(),
+            {...field("rewardType", "select", "follow"), options: [
+                {title: "follow", value: "follow"},
+                {title: "sub", value: "sub"},
+                {title: "gift_sub", value: "gift_sub"},
+                {title: "bits", value: "bits"},
+                {title: "raid", value: "raid"},
+            ]},
+            field("amount", "number", 50),
+            field("balance", "number", 150),
         ]),
     ],
     yolobox: [

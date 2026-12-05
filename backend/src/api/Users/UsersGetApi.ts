@@ -18,7 +18,7 @@ export default class UsersGetApi extends BaseApi {
             if (!id) return {error: "user id is required"};
 
             if (data?.create) {
-                await upsertUser({id, login: data?.login, display_name: data?.display_name});
+                await upsertUser({id, login: data?.login, display_name: data?.display_name}, undefined, "admin");
             }
 
             const detail = await getUserDetail(id);
