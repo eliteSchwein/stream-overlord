@@ -2,7 +2,10 @@
 set -euo pipefail
 
 OLLAMA_ROOT="${HOME}/.local/share/streambot/ollama"
-TMP_ROOT="$(mktemp -d)"
+
+# Use disk-backed temporary storage to avoid tmpfs limits on Raspberry Pi.
+mkdir -p "${OLLAMA_ROOT}/tmp"
+TMP_ROOT="$(mktemp -d "${OLLAMA_ROOT}/tmp/ollama-install.XXXXXX")"
 STAGE_ROOT="${TMP_ROOT}/stage"
 ARCH="$(uname -m)"
 
