@@ -67,25 +67,32 @@ export default class BaseApi {
     }
 
     public async handleWebsocketEvent(webSocket: WebSocket, data: any) {
+        // One API instance serves every request for its method. Keep this
+        // request's socket and id locally: a concurrent request of the same
+        // method would otherwise overwrite them while `handle` is awaited and
+        // this request's reply would go out with the other id (-> timeout).
+        const requestSocket = webSocket
+        const requestId = data.id ? data.id : this.webSocketId
+
+        // Still exposed for handlers that send extra messages to the caller.
         this.webSocket = webSocket
         if(data.id) this.webSocketId = data.id
 
         const result = await this.handle(data.params)
         const resultMethod = `result_${this.websocketMethod}`
 
-        if(!result) {
-            this.sendWebsocket(resultMethod, {status: 'okay'})
-            return
-        }
-
-        return this.sendWebsocket(resultMethod, result)
+        this.sendTo(requestSocket, requestId, resultMethod, result ? result : {status: 'okay'})
     }
 
     public sendWebsocket(method: string, data: any) {
-        if(!this.webSocket) return
+        this.sendTo(this.webSocket, this.webSocketId, method, data)
+    }
+
+    private sendTo(webSocket: WebSocket | undefined, id: number, method: string, data: any) {
+        if(!webSocket) return
 
         try {
-            this.webSocket.send(JSON.stringify({jsonrpc: "2.0", method: method, params: data, id: this.webSocketId}))
+            webSocket.send(JSON.stringify({jsonrpc: "2.0", method: method, params: data, id}))
         } catch (error) {
             logError('request to a websocket client failed!')
             logError(JSON.stringify(error, Object.getOwnPropertyNames(error)))
