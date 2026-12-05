@@ -12,6 +12,7 @@ import BaseApi from "../../abstracts/BaseApi";
 
 type SettingsSavePayload = {
     language?: string;
+    command_language?: string;
     touch_wallpaper?: string;
     asset_tune?: Partial<AssetTuneSettings>;
     giveaway?: Partial<GiveawaySettings>;

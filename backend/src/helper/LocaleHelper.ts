@@ -1,6 +1,6 @@
 import de from "../locales/de.json";
 import en from "../locales/en.json";
-import {getLanguage} from "./ConfigHelper";
+import {getCommandLanguage} from "./ConfigHelper";
 
 const locales: Record<string, any> = {de, en};
 
@@ -9,7 +9,8 @@ function getPath(object: any, key: string) {
 }
 
 export function translate(key: string, variables: Record<string, any> = {}) {
-    const language = getLanguage();
+    // All translations here are chat feedback, so they follow the command language.
+    const language = getCommandLanguage();
     const value = getPath(locales[language] ?? locales.en, key)
         ?? getPath(locales.en, key)
         ?? getPath(locales.de, key)

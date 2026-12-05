@@ -111,6 +111,8 @@ export type CavaSettings = {
 
 type StreambotSettings = {
     language: string;
+    // Language of chat command replies/announcements. "" = same as `language`.
+    command_language: string;
     touch_wallpaper: string;
     asset_tune: AssetTuneSettings;
     tts: TtsSettings;
@@ -196,6 +198,7 @@ const defaultCavaSettings: CavaSettings = {
 
 let systemConfig: StreambotSettings = {
     language: "en",
+    command_language: "",
     touch_wallpaper: "",
     asset_tune: defaultAssetTuneSettings,
     tts: defaultTtsSettings,
@@ -638,6 +641,10 @@ function normalizeSystemConfig(rawSystemConfig: Partial<StreambotSettings> = {})
         .trim()
         .toLowerCase();
     const language = requestedLanguage === "de" ? "de" : "en";
+    const requestedCommandLanguage = String((rawSystemConfig as any).command_language ?? "")
+        .trim()
+        .toLowerCase();
+    const commandLanguage = ["en", "de"].includes(requestedCommandLanguage) ? requestedCommandLanguage : "";
 
     const rawCategoryLibraryValue: any = (rawSystemConfig as any).category_library
         ?? (rawSystemConfig as any).categoryLibrary;
@@ -655,6 +662,7 @@ function normalizeSystemConfig(rawSystemConfig: Partial<StreambotSettings> = {})
 
     return {
         language,
+        command_language: commandLanguage,
         touch_wallpaper: typeof rawSystemConfig.touch_wallpaper === "string" ? rawSystemConfig.touch_wallpaper.trim() : "",
         asset_tune: normalizeAssetTuneSettings(rawSystemConfig.asset_tune),
         tts: normalizeTtsSettings(rawSystemConfig.tts),
@@ -816,6 +824,11 @@ export function getSystemConfig() {
 
 export function getLanguage() {
     return systemConfig.language;
+}
+
+/** Language for chat feedback (commands, announcements); falls back to the global language. */
+export function getCommandLanguage() {
+    return systemConfig.command_language || systemConfig.language;
 }
 
 export function getGiveawaySettings() {
