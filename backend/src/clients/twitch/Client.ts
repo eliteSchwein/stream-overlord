@@ -54,6 +54,19 @@ import {clearCommunitySubGiftState} from "../../helper/CommunitySubGiftHelper";
 
 type TwitchMessageColor = "blue" | "green" | "orange" | "purple" | "primary";
 
+// Transient network failures (e.g. DNS not ready yet right after boot).
+const NETWORK_ERROR_CODES = new Set([
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "UND_ERR_CONNECT_TIMEOUT"
+]);
+const CONNECT_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 30_000, 60_000];
+
 export default class TwitchClient {
     protected auth: TwitchAuth;
     protected messageAuth?: TwitchAuth;
@@ -77,17 +90,24 @@ export default class TwitchClient {
     private connectPromise?: Promise<void>;
     private registeredEventSubs = new WeakSet<object>();
     private registeredBots = new WeakSet<object>();
+    private connectRetryTimer?: ReturnType<typeof setTimeout>;
+    private connectRetryAttempt = 0;
+
+    private isTwitchNetworkError(error: unknown): boolean {
+        const err = error as any;
+        const code = err?.cause?.code ?? err?.code;
+
+        // Only the message is logged at boot, so do not rely on the error name.
+        return err?.message === "fetch failed" ||
+            NETWORK_ERROR_CODES.has(code);
+    }
 
     private warnTwitchNetworkError(context: string, error: unknown): boolean {
         const err = error as any;
         const cause = err?.cause;
         const code = cause?.code ?? err?.code;
 
-        if (
-            (err?.name === "TypeError" && err?.message === "fetch failed") ||
-            code === "EAI_AGAIN" ||
-            code === "UND_ERR_CONNECT_TIMEOUT"
-        ) {
+        if (this.isTwitchNetworkError(error)) {
             logWarn(`${context}: temporary Twitch network error (${code ?? "fetch failed"})`);
             logWarn(cause?.message ?? err?.message ?? String(error));
             return true;
@@ -438,8 +458,38 @@ export default class TwitchClient {
         }
     }
 
+    private scheduleConnectRetry(generation: number, error: unknown) {
+        const delayMs = CONNECT_RETRY_DELAYS_MS[Math.min(this.connectRetryAttempt, CONNECT_RETRY_DELAYS_MS.length - 1)];
+        this.connectRetryAttempt++;
+
+        this.warnTwitchNetworkError("twitch control auth failed", error);
+        logWarn(`twitch connect retry ${this.connectRetryAttempt} in ${delayMs / 1000}s`);
+        setManagedConnection("twitch", {
+            enabled: true,
+            state: "connecting",
+            connected: false,
+            message: `network unavailable - retrying in ${delayMs / 1000}s`
+        });
+
+        this.connectRetryTimer = setTimeout(() => {
+            this.connectRetryTimer = undefined;
+            // A manual connect in between supersedes this retry.
+            if (generation !== this.connectGeneration) return;
+
+            void this.connect().catch(retryError => {
+                logWarn("twitch connect retry failed");
+                logWarn((retryError as Error)?.message ?? String(retryError));
+            });
+        }, delayMs);
+    }
+
     private async connectInternal() {
         const generation = ++this.connectGeneration;
+
+        if (this.connectRetryTimer) {
+            clearTimeout(this.connectRetryTimer);
+            this.connectRetryTimer = undefined;
+        }
         clearCommunitySubGiftState();
 
         await this.disconnectCurrentClients();
@@ -467,6 +517,14 @@ export default class TwitchClient {
         } catch (error) {
             if (generation !== this.connectGeneration) return;
 
+            // At boot the network/DNS is often not up yet, so the token refresh
+            // fails with "fetch failed" / EAI_AGAIN. That is not an auth problem -
+            // retry with backoff instead of asking for re-authentication.
+            if (this.isTwitchNetworkError(error)) {
+                this.scheduleConnectRetry(generation, error);
+                return;
+            }
+
             // e.g. "Invalid refresh token" - the stored token was revoked or
             // expired. Don't crash the app; the user has to re-authenticate.
             setManagedConnection("twitch", {
@@ -485,6 +543,7 @@ export default class TwitchClient {
             return;
         }
 
+        this.connectRetryAttempt = 0;
         this.twitchConfig = config;
         this.controlAuthProvider = authProvider;
 
