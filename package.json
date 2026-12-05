@@ -8,8 +8,8 @@
     "start:backend": "node backend/dist/index.js --max-old-space-size=1024 --expose-gc",
     "start:backend:dev": "mkdir -p /tmp/streambot-node-diagnostics && node --max-old-space-size=1024 --expose-gc --inspect=0.0.0.0:3000 --heapsnapshot-signal=SIGUSR2 --report-on-fatalerror --report-uncaught-exception --report-directory=/tmp/streambot-node-diagnostics --trace-deprecation --trace-warnings --trace-uncaught backend/dist/index.js",
     "build": "npm run build:backend",
-    "build:backend": "npm run generate:backend-api-index && esbuild index=backend/src/App.ts eventsub-worker=backend/src/clients/twitch/eventsub/EventSubWorker.ts obs-worker=backend/src/clients/obs/worker/OBSWorker.ts sass-worker=backend/src/helper/sass/SassWorker.ts cava-worker=backend/src/helper/cava/CavaWorker.ts cloud-worker=backend/src/clients/cloud/worker/CloudWorker.ts --tree-shaking=true --target=es2020 --bundle --minify --color=true --platform=node --external:onoff --outdir=backend/dist",
-    "build:backend:dev": "npm run generate:backend-api-index && esbuild index=backend/src/App.ts eventsub-worker=backend/src/clients/twitch/eventsub/EventSubWorker.ts obs-worker=backend/src/clients/obs/worker/OBSWorker.ts sass-worker=backend/src/helper/sass/SassWorker.ts cava-worker=backend/src/helper/cava/CavaWorker.ts cloud-worker=backend/src/clients/cloud/worker/CloudWorker.ts --watch --tree-shaking=true --target=es2020 --bundle --color=true --platform=node --external:onoff --outdir=backend/dist"
+    "build:backend": "npm run generate:backend-api-index && esbuild index=backend/src/App.ts eventsub-worker=backend/src/clients/twitch/eventsub/EventSubWorker.ts obs-worker=backend/src/clients/obs/worker/OBSWorker.ts sass-worker=backend/src/helper/sass/SassWorker.ts cava-worker=backend/src/helper/cava/CavaWorker.ts cloud-worker=backend/src/clients/cloud/worker/CloudWorker.ts --tree-shaking=true --target=es2020 --bundle --minify --color=true --platform=node --external:onoff --external:pg-native --outdir=backend/dist",
+    "build:backend:dev": "npm run generate:backend-api-index && esbuild index=backend/src/App.ts eventsub-worker=backend/src/clients/twitch/eventsub/EventSubWorker.ts obs-worker=backend/src/clients/obs/worker/OBSWorker.ts sass-worker=backend/src/helper/sass/SassWorker.ts cava-worker=backend/src/helper/cava/CavaWorker.ts cloud-worker=backend/src/clients/cloud/worker/CloudWorker.ts --watch --tree-shaking=true --target=es2020 --bundle --color=true --platform=node --external:onoff --external:pg-native --outdir=backend/dist"
   },
   "repository": {
     "type": "git",
@@ -36,6 +36,7 @@
     "@types/express": "^5.0.6",
     "@types/lodash": "^4.17.27",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "@types/readline-sync": "^1.4.8",
     "@types/ws": "^8.18.2",
     "async-wait-until": "^2.0.31",
@@ -74,6 +75,7 @@
     "cors": "^2.8.6",
     "js-yaml": "^5.5.0",
     "multer": "^2.5.0",
+    "pg": "^8.23.1",
     "redis": "^6.3.1",
     "sass": "^1.108.2",
     "sharp": "^0.35.5",

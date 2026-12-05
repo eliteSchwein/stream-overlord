@@ -4,6 +4,7 @@ import {WAIT_FOREVER, waitUntil} from "async-wait-until";
 import {isEventQueried} from "../helper/CooldownHelper";
 import {logRegular, logWarn} from "../../../helper/LogHelper";
 import isShieldActive from "../../../helper/ShieldHelper";
+import {awardEventRewards, parseSubTier} from "../../../helper/database/CurrencyHelper";
 
 export default class RaidEvent extends BaseEvent {
     name = 'Raid'
@@ -63,6 +64,8 @@ export default class RaidEvent extends BaseEvent {
             logWarn('Shield mode active!')
             return
         }
+
+        void awardEventRewards({id: event.userId, login: event.userName, display_name: event.userDisplayName}, {type: 'raid', viewers: Number(event.viewerCount) || 0})
 
         let gameName = ''
 

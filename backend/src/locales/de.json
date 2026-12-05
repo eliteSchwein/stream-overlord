@@ -76,5 +76,18 @@
     "sub_time_unknown": "Deine Abo-Dauer ist noch nicht bekannt. Schreibe eine Chat-Nachricht und versuche es erneut.",
     "vip_required": "Du musst VIP sein, um dies zu verwenden.",
     "moderator_required": "Du musst Moderator sein, um dies zu verwenden."
+  },
+  "currency": {
+    "unavailable": "Das Währungssystem ist gerade nicht verfügbar.",
+    "balance_self": "@{user}, du hast {balance} {currency}.",
+    "balance_other": "{user} hat {balance} {currency}.",
+    "user_not_found": "Benutzer {user} wurde nicht gefunden.",
+    "transfer_usage": "Benutzung: !{command} give @user <Anzahl>",
+    "invalid_amount": "Bitte gib eine positive ganze Zahl an.",
+    "transfer_success": "@{user} hat {target} {amount} {currency} gegeben. Du hast jetzt {balance} {currency}.",
+    "insufficient_funds": "@{user}, du hast nur {balance} {currency}.",
+    "transfer_disabled": "{currency} kann nicht übertragen werden.",
+    "transfer_self": "@{user}, du kannst dir selbst keine {currency} geben.",
+    "command_insufficient_funds": "@{user}, !{command} kostet {price}. Du hast nur {balance} {currency}."
   }
 }

@@ -34,6 +34,14 @@ import {buildTwitchUserObject} from "../../helper/TwitchUserInfoHelper";
 import {attachTwitchUserVariables} from "../../helper/TwitchUserVariableHelper";
 import FollowAgeCommand from "./commands/FollowAgeCommand";
 import SubTimeCommand from "./commands/SubTimeCommand";
+import CurrencyCommand from "./commands/CurrencyCommand";
+import {
+    chargeCommandCosts,
+    findCurrency,
+    getEnabledCurrencies,
+    markCurrencyCommandsBuilt,
+    normalizeCommandCosts,
+} from "../../helper/database/CurrencyHelper";
 function atomicWriteFileSync(filePath: string, content: string | Buffer, encoding: BufferEncoding = "utf8") {
     const directory = path.dirname(filePath);
     fs.mkdirSync(directory, {recursive: true});
@@ -181,10 +189,32 @@ export default function buildCommands(bot: Bot, twitchClient?: TwitchClient) {
     commands = commands.concat(new SubTimeCommand(bot, twitchClient).register());
 
     commands = buildConfigCommands(commands, bot, twitchClient);
+    commands = commands.concat(buildCurrencyCommands(commands, bot, twitchClient));
 
     commands.push(buildOverviewCommand(commands, twitchClient));
 
     return commands.filter((c) => c != null);
+}
+
+function buildCurrencyCommands(existing: any[], bot: Bot, twitchClient?: TwitchClient) {
+    markCurrencyCommandsBuilt();
+
+    const taken = new Set(existing.flatMap(entry => [entry?.name, ...(entry?.aliases ?? [])]).filter(Boolean));
+    const commands: any[] = [];
+
+    for (const currency of getEnabledCurrencies()) {
+        if (!currency.command) continue;
+
+        if (taken.has(currency.command)) {
+            logWarn(`money system ${currency.key}: command !${currency.command} is already used - skipped`);
+            continue;
+        }
+
+        taken.add(currency.command);
+        commands.push(...(new CurrencyCommand(bot, twitchClient, currency).register() ?? []));
+    }
+
+    return commands;
 }
 
 function buildOverviewCommand(commands: any[], twitchClient?: TwitchClient) {
@@ -1227,6 +1257,43 @@ function buildConfigCommand(command: string, option: any, bot: Bot, twitchClient
                 parsedParams.params[paramOptions.name] = value;
             }
 
+            // Charged last, so nobody pays for a command that is rejected anyway.
+            // The broadcaster always uses commands for free.
+            const costs = normalizeCommandCosts(currentOption.costs ?? currentOption.cost);
+            let paidCosts: any[] = [];
+
+            if (costs.length && context.userId !== context.broadcasterId) {
+                const payment = await chargeCommandCosts(
+                    {id: context.userId, login: context.userName, display_name: context.userDisplayName},
+                    costs,
+                    `command !${command}`,
+                );
+
+                if (!payment.success) {
+                    if (payment.reason === "insufficient_funds" && payment.cost) {
+                        await replyWithFallback(context, translate("currency.command_insufficient_funds", {
+                            user: context.userDisplayName,
+                            command,
+                            price: formatCommandCosts(costs),
+                            balance: payment.cost.balance,
+                            currency: payment.cost.currency_name,
+                        }));
+                    } else if (payment.reason === "database_unavailable") {
+                        await replyWithFallback(context, translate("currency.unavailable"));
+                    } else {
+                        logWarn(`command ${command} has a cost in an unknown money system - command blocked`);
+                    }
+
+                    return;
+                }
+
+                paidCosts = payment.costs;
+
+                if (paidCosts.length) {
+                    logRegular(`command ${command}: ${context.userName} paid ${formatCommandCosts(costs)}`);
+                }
+            }
+
             if (singleUse === "global") {
                 globallyUsed = true;
             } else if (singleUse === "user") {
@@ -1254,6 +1321,8 @@ function buildConfigCommand(command: string, option: any, bot: Bot, twitchClient
                 // fields directly for template-friendly access.
                 ...commandContext,
                 context: commandContext,
+                // [{currency, currency_name, amount, balance}] - balance after paying.
+                costs: paidCosts,
                 ...parsedParams.params,
             };
 
@@ -1326,6 +1395,12 @@ function buildConfigCommand(command: string, option: any, bot: Bot, twitchClient
             logWarn(JSON.stringify(error, Object.getOwnPropertyNames(error)));
         }
     }, commandOptions);
+}
+
+function formatCommandCosts(costs: {currency: string; amount: number}[]) {
+    return costs
+        .map(cost => `${cost.amount} ${findCurrency(cost.currency)?.name ?? cost.currency}`)
+        .join(" + ");
 }
 
 function normalizeSingleUse(value: any): "none" | "user" | "global" {

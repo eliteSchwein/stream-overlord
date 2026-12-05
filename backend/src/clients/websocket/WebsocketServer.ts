@@ -36,6 +36,7 @@ import {getActiveCategoryMediaReplayNotifications, getActiveCategoryPayload, get
 import {getVirtualAudioCables} from "../../helper/VirtualAudioCableHelper";
 import {getTwitchDataPayload, setTwitchDataNotifier} from "../../helper/TwitchDataHelper";
 import {getTwitchUserListPayload, setTwitchUserListNotifier} from "../../helper/TwitchUserListHelper";
+import {getCurrencies} from "../../helper/database/CurrencyHelper";
 
 
 export default class WebsocketServer {
@@ -103,6 +104,7 @@ export default class WebsocketServer {
         'notify_category_style_update',
         'notify_twitch_data',
         'notify_twitch_user_list',
+        'notify_currencies_update',
     ]);
     websocket: WebSocketServer
     validEndpoints: string[] = [
@@ -174,6 +176,8 @@ export default class WebsocketServer {
         'notify_category_style_update',
         'notify_twitch_data',
         'notify_twitch_user_list',
+        'notify_currencies_update',
+        'notify_users_changed',
     ]
     connectionEndpoints = {}
     messageEvents: BaseApi[] = []
@@ -729,6 +733,7 @@ export default class WebsocketServer {
                 initialSend("notify_audio_presets_update", {presets: getAudioPresets()})
                 initialSend("notify_storage_update", getSystemStorageInfo())
                 initialSend("notify_integrations_update", getIntegrationsSafe())
+                initialSend("notify_currencies_update", {currencies: getCurrencies()})
                 initialSend("notify_settings_update", getSettings())
                 initialSend("notify_reload_update", getReloadUpdate())
                 initialSend("notify_service_reload", {})

@@ -4,6 +4,7 @@ import {getPrimaryChannel} from "../../../../helper/ConfigHelper";
 import {logRegular} from "../../../../helper/LogHelper";
 import {linkMessageToEvent} from "../../../../helper/MessageEventLinkHelper";
 import {shouldSkipMessageLikeConfiguredEventBeforeQuery} from "../../../../helper/EventHelper";
+import {trackChatMessage} from "../../../../helper/database/UserDatabaseHelper";
 
 export default class MessageEvent extends BaseEvent {
     name = "Message";
@@ -37,7 +38,12 @@ export default class MessageEvent extends BaseEvent {
         this.eventSubWs.onChannelChatMessage(
             primaryChannel.id,
             primaryChannel.id,
-            (event: EventSubChannelChatMessageEvent) => this.handleEvent(event),
+            (event: EventSubChannelChatMessageEvent) => {
+                // Track every message (also commands / emote-only messages that
+                // the configured message event skips) in the user database.
+                void trackChatMessage(event);
+                return this.handleEvent(event);
+            },
         );
     }
 

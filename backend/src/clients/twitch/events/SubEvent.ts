@@ -5,6 +5,7 @@ import {isEventQueried} from "../helper/CooldownHelper";
 import {logRegular, logWarn} from "../../../helper/LogHelper";
 import isShieldActive from "../../../helper/ShieldHelper";
 import {rememberTwitchSubscriptionMonths} from "../../../helper/TwitchSubscriptionDurationHelper";
+import {awardEventRewards, parseSubTier} from "../../../helper/database/CurrencyHelper";
 
 export default class SubEvent extends BaseEvent {
     name = 'Sub'
@@ -54,6 +55,10 @@ let plan = event.plan
         }
 
         logRegular(`sub from ${event.userDisplayName} in ${event.months} month on tier ${plan}`)
+
+        if(!isShieldActive()) {
+            void awardEventRewards({id: event.userId, login: event.userName, display_name: event.userDisplayName}, {type: 'sub', tier: parseSubTier(event.plan)})
+        }
 
         await rememberTwitchSubscriptionMonths(
             event.userId,

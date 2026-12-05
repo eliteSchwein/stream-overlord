@@ -27,10 +27,12 @@ const runtimeState: {
     // Kept in memory only: Auth.ts rewrites the stored token object on every
     // refresh, so extra fields there would be dropped.
     twitchProfiles: Partial<Record<TwitchAuthType, TwitchAuthProfile>>;
+    postgres: PostgresRuntimeStatus;
 } = {
     obsConnected: {},
     yoloboxConnected: false,
     twitchProfiles: {},
+    postgres: {connected: false, error: "", schema_version: 0},
 };
 
 let integrationsCache: Integrations | null = null;
@@ -146,8 +148,27 @@ export type OllamaIntegration = {
     api_key?: string;
 };
 
+// Optional overrides in integrations.json. The database is always used;
+// without overrides the local socket with peer auth is used.
+export type PostgresIntegration = {
+    // Host name or a unix socket directory (e.g. /var/run/postgresql).
+    host?: string;
+    port?: number;
+    database?: string;
+    // Empty = the Linux user running the backend (peer auth via unix socket).
+    user?: string;
+    password?: string;
+};
+
+export type PostgresRuntimeStatus = {
+    connected: boolean;
+    error: string;
+    schema_version: number;
+};
+
 export type Integrations = {
     twitch?: TwitchIntegration;
+    postgres?: PostgresIntegration;
     wled?: Record<string, WledIntegration>;
     obs?: Record<string, ObsIntegration>;
     yolobox?: YoloboxIntegration;
@@ -176,6 +197,15 @@ export type SafeIntegrations = {
         message: boolean;
         control_user: TwitchAuthProfile | null;
         message_user: TwitchAuthProfile | null;
+    };
+    postgres: {
+        host: string;
+        port: number;
+        database: string;
+        user: string;
+        connected: boolean;
+        error: string;
+        schema_version: number;
     };
     wled: Record<string, WledIntegration>;
     obs: Record<string, SafeObsIntegration>;
@@ -320,6 +350,17 @@ export function getIntegrationsSafe(): SafeIntegrations {
             control_user: getTwitchAuthProfile(integrations.twitch?.control, "control"),
             message_user: getTwitchAuthProfile(integrations.twitch?.message, "message"),
         },
+        postgres: (() => {
+            const postgres = getPostgresIntegration();
+
+            return {
+                host: String(postgres.host ?? ""),
+                port: Number(postgres.port ?? 5432),
+                database: String(postgres.database ?? ""),
+                user: String(postgres.user ?? ""),
+                ...runtimeState.postgres,
+            };
+        })(),
         wled: integrations.wled ?? {},
         obs: safeObs,
         yolobox: {
@@ -371,7 +412,7 @@ export function getIntegrationsSafe(): SafeIntegrations {
 }
 
 export function emitIntegrationsUpdate() {
-    getWebsocketServer().send("notify_integrations_update", getIntegrationsSafe());
+    getWebsocketServer()?.send("notify_integrations_update", getIntegrationsSafe());
 }
 
 
@@ -408,6 +449,26 @@ export function clearCloudIntegrationRegistration() {
     writeIntegrations(integrations);
     emitIntegrationsUpdate();
     return getIntegrationsSafe().cloud;
+}
+
+export const DEFAULT_POSTGRES_INTEGRATION = {
+    host: "/var/run/postgresql",
+    port: 5432,
+    database: "streambot",
+};
+
+export function getPostgresIntegration(): PostgresIntegration {
+    return {
+        ...DEFAULT_POSTGRES_INTEGRATION,
+        user: "",
+        password: "",
+        ...(readIntegrations().postgres ?? {}),
+    };
+}
+
+export function setPostgresRuntimeStatus(status: Partial<PostgresRuntimeStatus>) {
+    runtimeState.postgres = {...runtimeState.postgres, ...status};
+    emitIntegrationsUpdate();
 }
 
 export function getSteamIntegration(): SteamIntegration {

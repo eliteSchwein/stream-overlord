@@ -26,6 +26,7 @@ import AlertMacroTask from "./MacroTasks/AlertMacroTask";
 import DummyAlertMacroTask from "./MacroTasks/DummyAlertMacroTask";
 import ChannelPointMacroTask from "./MacroTasks/ChannelPointMacroTask";
 import TimerMacroTask from "./MacroTasks/TimerMacroTask";
+import CurrencyMacroTask from "./MacroTasks/CurrencyMacroTask";
 import EffectMacroTask from "./MacroTasks/EffectMacroTask";
 import AnimationMacroTask from "./MacroTasks/AnimationMacroTask";
 import CssMacroTask from "./MacroTasks/CssMacroTask";
@@ -770,7 +771,8 @@ export default function loadMacros() {
         new ThemeTask(),
         new OllamaMacroTask(),
         new CommandMacroTask(),
-        new ColorConverterMacroTask()
+        new ColorConverterMacroTask(),
+        new CurrencyMacroTask()
     )
 
     loadMacrosFromFiles();

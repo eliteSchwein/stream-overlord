@@ -41,6 +41,8 @@ import CloudClient from "./clients/cloud/CloudClient";
 import {initStreamerClipCache} from "./helper/StreamerClipCacheHelper";
 import {refreshTwitchUserList, refreshTwitchUserListRoles} from "./helper/TwitchUserListHelper";
 import {initTwitchSubscriptionDurations} from "./helper/TwitchSubscriptionDurationHelper";
+import {connectDatabase} from "./helper/database/DatabaseHelper";
+import {initCurrencies} from "./helper/database/CurrencyHelper";
 
 let twitchClient: TwitchClient
 let websocketServer: WebsocketServer
@@ -153,6 +155,10 @@ async function init() {
 
     setStage('loading_cache')
     await redis.connect()
+
+    // Never blocks boot: retries in the background until postgres is up.
+    initCurrencies()
+    void connectDatabase()
     await initTwitchSubscriptionDurations()
     await initGiveaway()
 
@@ -332,6 +338,7 @@ export async function reload() {
 
         await syncOllamaIntegration()
         await redis.connect()
+        void connectDatabase()
         await initGiveaway()
         await webServer?.precacheConfiguredHtmlTemplates()
 

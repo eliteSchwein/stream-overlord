@@ -6,6 +6,7 @@ import {logRegular, logWarn} from "../../../helper/LogHelper";
 import isShieldActive from "../../../helper/ShieldHelper";
 import {rememberTwitchSubscriptionMonths} from "../../../helper/TwitchSubscriptionDurationHelper";
 import {waitForCommunitySubGift} from "../../../helper/CommunitySubGiftHelper";
+import {awardEventRewards, parseSubTier} from "../../../helper/database/CurrencyHelper";
 
 export default class SubGiftEvent extends BaseEvent {
     name = 'SubGift'
@@ -54,6 +55,11 @@ export default class SubGiftEvent extends BaseEvent {
         }
 
         logRegular(`sub gift from ${event.gifterDisplayName} to ${event.userDisplayName} in ${event.months} month on tier ${plan}`)
+
+        // Single gifts only - community gifts are rewarded in CommunitySubEvent.
+        if(!isShieldActive() && event.gifterId) {
+            void awardEventRewards({id: event.gifterId, login: event.gifterName ?? '', display_name: event.gifterDisplayName ?? ''}, {type: 'gift_sub', tier: parseSubTier(event.plan), count: 1})
+        }
 
         await rememberTwitchSubscriptionMonths(
             event.userId,

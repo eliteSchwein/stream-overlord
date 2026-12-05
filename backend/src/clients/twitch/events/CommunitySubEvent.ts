@@ -5,6 +5,7 @@ import {isEventQueried} from "../helper/CooldownHelper";
 import {logRegular, logWarn} from "../../../helper/LogHelper";
 import isShieldActive from "../../../helper/ShieldHelper";
 import {registerCommunitySubGift} from "../../../helper/CommunitySubGiftHelper";
+import {awardEventRewards, parseSubTier} from "../../../helper/database/CurrencyHelper";
 
 export default class CommunitySubEvent extends BaseEvent {
     name = 'CommunitySub'
@@ -49,6 +50,10 @@ export default class CommunitySubEvent extends BaseEvent {
         }
 
         logRegular(`${event.count} subs gifted from ${event.gifterDisplayName} on tier ${plan}`)
+
+        if(!isShieldActive() && event.gifterId) {
+            void awardEventRewards({id: event.gifterId, login: event.gifterName ?? '', display_name: event.gifterDisplayName ?? ''}, {type: 'gift_sub', tier: parseSubTier(event.plan), count: event.count})
+        }
 
         if(isShieldActive()) {
             logWarn('Shield mode active!')
