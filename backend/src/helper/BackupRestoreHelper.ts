@@ -6,6 +6,15 @@ import {promisify} from "node:util";
 import {randomUUID} from "node:crypto";
 import {getSystemConfigDirectory} from "./ConfigHelper";
 import {logRegular, logWarn} from "./LogHelper";
+import {isDatabaseReady} from "./database/DatabaseHelper";
+import {
+    countBackupRows,
+    DATABASE_BACKUP_FILE,
+    DATABASE_RESTORE_KEY,
+    exportDatabase,
+    importDatabase,
+    validateDatabaseBackup,
+} from "./database/DatabaseBackupHelper";
 
 const execFileAsync = promisify(execFile);
 const RESTORE_PREFIX = "streambot-restore-";
@@ -31,6 +40,8 @@ type StagedRestore = {
     id: string;
     root: string;
     configRoot: string;
+    // Database export inside the archive, if it has one.
+    databaseFile?: string;
     archiveName: string;
     createdAt: string;
     options: RestoreOption[];
@@ -196,12 +207,30 @@ export async function createBotBackup(): Promise<{path: string; filename: string
     const archivePath = path.join(workDir, `streambot-backup-${timestampForFilename(createdAt)}.tar.zst`);
     const manifestPath = path.join(workDir, BACKUP_MANIFEST);
 
+    // The user database lives in PostgreSQL, not in the config folder.
+    // A backup without it is still useful, so a failing export only warns.
+    let database = false;
+
+    if (isDatabaseReady()) {
+        try {
+            const backup = await exportDatabase();
+            await fs.writeFile(path.join(workDir, DATABASE_BACKUP_FILE), JSON.stringify(backup), "utf8");
+            database = true;
+            logRegular(`backup includes the database (${countBackupRows(backup)} rows)`);
+        } catch (error: any) {
+            logWarn(`backup: database export failed, backing up without it: ${error?.message ?? error}`);
+        }
+    } else {
+        logWarn("backup: database is not reachable, backing up without it");
+    }
+
     const manifest = {
         format: "streambot-backup",
         version: 1,
         created_at: createdAt.toISOString(),
         hostname: os.hostname(),
         config_root: BACKUP_CONFIG_ROOT,
+        database,
     };
 
     await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
@@ -214,6 +243,7 @@ export async function createBotBackup(): Promise<{path: string; filename: string
         "-cf", archivePath,
         "-C", parent, basename,
         "-C", workDir, BACKUP_MANIFEST,
+        ...(database ? [DATABASE_BACKUP_FILE] : []),
     ], {
         maxBuffer: MAX_COMMAND_BUFFER,
     });
@@ -286,6 +316,7 @@ async function buildRestoreOptions(configRoot: string): Promise<RestoreOption[]>
 
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
         if (entry.name === BACKUP_MANIFEST) continue;
+        if (entry.name === DATABASE_BACKUP_FILE) continue;
         if (entry.name.startsWith(".")) continue;
         options.push(await buildRestoreOption(configRoot, entry.name));
     }
@@ -331,6 +362,28 @@ export async function stageRestoreArchive(archivePath: string, archiveName = "ba
         const configRoot = await resolveRestoreConfigRoot(stageRoot);
         const options = await buildRestoreOptions(configRoot);
 
+        const databaseFile = path.join(stageRoot, DATABASE_BACKUP_FILE);
+        let hasDatabase = false;
+
+        try {
+            const stat = await fs.stat(databaseFile);
+            const backup = validateDatabaseBackup(JSON.parse(await fs.readFile(databaseFile, "utf8")));
+            hasDatabase = true;
+
+            options.push({
+                key: DATABASE_RESTORE_KEY,
+                name: "Database",
+                type: "file",
+                size_bytes: stat.size,
+                files: countBackupRows(backup),
+                default_selected: true,
+            });
+        } catch (error: any) {
+            if (error?.code !== "ENOENT") {
+                logWarn(`restore: database in backup is unusable: ${error?.message ?? error}`);
+            }
+        }
+
         if (!options.length) {
             throw new Error("restore archive does not contain any restorable files");
         }
@@ -339,6 +392,7 @@ export async function stageRestoreArchive(archivePath: string, archiveName = "ba
             id: restoreId,
             root: stageRoot,
             configRoot,
+            databaseFile: hasDatabase ? databaseFile : undefined,
             archiveName,
             createdAt: new Date().toISOString(),
             options,
@@ -406,7 +460,16 @@ export async function applyStagedRestore(restoreId: string, selected?: unknown) 
 
     const restored: string[] = [];
 
+    // Database first: it is all-or-nothing and the only part that can fail
+    // for external reasons (postgres down), before any file is replaced.
+    if (selectedKeys.includes(DATABASE_RESTORE_KEY) && restore.databaseFile) {
+        await importDatabase(JSON.parse(await fs.readFile(restore.databaseFile, "utf8")));
+        restored.push(DATABASE_RESTORE_KEY);
+    }
+
     for (const key of selectedKeys) {
+        if (key === DATABASE_RESTORE_KEY) continue;
+
         const source = path.join(restore.configRoot, key);
         const target = path.join(configDir, key);
         const sourceStat = await fs.lstat(source);

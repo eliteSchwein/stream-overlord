@@ -119,6 +119,13 @@ async function reloadTwitchCommands() {
     }
 }
 
+/** Reload money systems from the database (e.g. after a restore) and update chat commands. */
+export async function reloadCurrencies() {
+    lastWatchAward.clear();
+    await loadCurrencies();
+    await reloadTwitchCommands();
+}
+
 export async function loadCurrencies() {
     if (!isDatabaseReady()) {
         currencies = [];

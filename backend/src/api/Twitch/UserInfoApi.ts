@@ -16,7 +16,7 @@ export default class UserInfoApi extends BaseApi {
 
         if (!user) {
             return {
-                error: true,
+                error: "missing user",
                 message: "missing user",
             };
         }
@@ -27,19 +27,17 @@ export default class UserInfoApi extends BaseApi {
 
             if (!result) {
                 return {
-                    error: true,
+                    error: "user not found",
                     message: "user not found",
                 };
             }
 
             return result;
         } catch (error: any) {
-            return {
-                error: true,
-                message:
-                    error?.message
-                    ?? "twitch user lookup failed",
-            };
+            // `error` carries the text too: clients show `error`, so `true`
+            // would end up as a literal "true" message.
+            const message = error?.message ?? "twitch user lookup failed";
+            return {error: message, message};
         }
     }
 }
