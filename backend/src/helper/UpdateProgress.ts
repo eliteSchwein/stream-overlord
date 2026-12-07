@@ -210,8 +210,10 @@ export function createAptProgressTracker(expectedPackages: string[], onProgress:
         // dlstatus:<n>:<percent>:<message>
         // pmstatus:<package>:<percent>:<message>
         // The second field may contain colons (multiarch "libc6:amd64"), so
-        // anchor on the numeric percent field instead.
-        const match = line.match(/^(dlstatus|pmstatus|pmerror|pmconffile):(.*?):(\d+(?:\.\d+)?):(.*)$/);
+        // anchor on the numeric percent field instead. Not anchored at the
+        // line start: dpkg output relayed through apt's pty may precede a
+        // status line without a trailing newline.
+        const match = line.match(/(dlstatus|pmstatus|pmerror|pmconffile):(.*?):(\d+(?:\.\d+)?):(.*)$/);
         if (!match) return;
 
         const [, kind, field, percentRaw, message] = match;
@@ -258,7 +260,12 @@ export function createAptProgressTracker(expectedPackages: string[], onProgress:
     };
 
     return {
-        args: ["-o", "APT::Status-Fd=1", "-o", "Dpkg::Use-Pty=0"],
+        // apt marks the status fd close-on-exec before forking dpkg. Without
+        // a pty (Dpkg::Use-Pty=0) dpkg would inherit fd 1 and maintainer
+        // scripts would run with a closed stdout, failing on the first echo
+        // (e.g. nodesource's nodejs preinst). Keep apt's default pty so dpkg
+        // gets its own stdout; apt relays that output to ours.
+        args: ["-o", "APT::Status-Fd=1"],
         // Status messages are matched in English.
         env: {...process.env, LC_ALL: "C", LANG: "C"},
         onLine,
